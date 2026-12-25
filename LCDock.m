@@ -17,6 +17,7 @@
 #import <signal.h>
 #import <errno.h>
 #import <stdarg.h>
+#import <dlfcn.h>
 
 static NSString *LCDStr(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
 
@@ -330,6 +331,86 @@ static void LCDLog(NSString *fmt, ...) {
     } @catch (__unused NSException *e) {}
 }
 
+// Shared apps load tweaks from <AppGroup>/LiveContainer/Tweaks, NOT
+// the private Documents/Tweaks the host/private guests use (LC
+// LCBootstrap isSharedBundle branch). So a dock installed only in
+// the private folder never appears inside shared apps, and a tweak
+// deleted from the private folder (owner's LC-iOSNative home
+// button, 2026-12-25) keeps loading in shared apps from its shared
+// copy. Host fix: copy this very file (already signed by LC on
+// import; byte copy keeps the signature) into the shared tweaks
+// folder, drop stale LCDock copies under other names there, and
+// remove the LC-iOSNative copy the owner already deleted from the
+// private folder and asked to be rid of. Runs once per host
+// process, off the main thread.
+static void LCDSyncSharedTweaks(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @try {
+                NSString *group = nil;
+                for (NSString *dir in LCDSharedDirs()) {
+                    if ([dir.lastPathComponent isEqualToString:@"LCDock"])
+                        group = dir.stringByDeletingLastPathComponent;
+                }
+                if (!group.length) {
+                    LCDLog(@"shared tweaks sync: no app group path");
+                    return;
+                }
+                NSString *tweaks = [[group
+                    stringByAppendingPathComponent:@"LiveContainer"]
+                    stringByAppendingPathComponent:@"Tweaks"];
+                NSFileManager *fm = NSFileManager.defaultManager;
+                [fm createDirectoryAtPath:tweaks
+                    withIntermediateDirectories:YES attributes:nil error:nil];
+                Dl_info info;
+                NSString *selfPath = nil;
+                if (dladdr((void *)LCDSyncSharedTweaks, &info) && info.dli_fname)
+                    selfPath = [NSString stringWithUTF8String:info.dli_fname];
+                NSString *dest = [tweaks
+                    stringByAppendingPathComponent:@"LCDock.dylib"];
+                BOOL samePlace = selfPath.length &&
+                    [selfPath.stringByStandardizingPath
+                        isEqualToString:dest.stringByStandardizingPath];
+                if (selfPath.length && !samePlace) {
+                    NSData *mine = [NSData dataWithContentsOfFile:selfPath];
+                    NSData *theirs = [NSData dataWithContentsOfFile:dest];
+                    if (mine.length && ![mine isEqualToData:theirs]) {
+                        BOOL ok = [mine writeToFile:dest atomically:YES];
+                        LCDLog(@"shared tweaks sync: LCDock copy %@ (%lu bytes)",
+                               ok ? @"ok" : @"FAILED",
+                               (unsigned long)mine.length);
+                    } else {
+                        LCDLog(@"shared tweaks sync: LCDock already current");
+                    }
+                } else {
+                    LCDLog(@"shared tweaks sync: self path %@",
+                           selfPath ?: @"unknown");
+                }
+                for (NSString *name in
+                     [fm contentsOfDirectoryAtPath:tweaks error:nil]) {
+                    NSString *lower = name.lowercaseString;
+                    BOOL staleDock = [lower hasPrefix:@"lcdock"] &&
+                        [lower hasSuffix:@".dylib"] &&
+                        ![name isEqualToString:@"LCDock.dylib"];
+                    BOOL nativeHome = [lower hasPrefix:@"lc-iosnative"] &&
+                        [lower hasSuffix:@".dylib"];
+                    if (staleDock || nativeHome) {
+                        BOOL ok = [fm removeItemAtPath:
+                            [tweaks stringByAppendingPathComponent:name]
+                            error:nil];
+                        LCDLog(@"shared tweaks sync: removed %@ %@",
+                               name, ok ? @"ok" : @"FAILED");
+                    }
+                }
+            } @catch (NSException *e) {
+                LCDLog(@"shared tweaks sync exception %@",
+                       e.reason ?: e.name);
+            }
+        });
+    });
+}
+
 @interface LCDockApp : NSObject
 @property (nonatomic, copy) NSString *folderName;   // e.g. Foo.app
 @property (nonatomic, copy) NSString *title;
@@ -452,6 +533,7 @@ static void LCDLog(NSString *fmt, ...) {
 @property (nonatomic, copy) NSString *lastOpenedUUID;
 @property (nonatomic, strong) NSTimer *ownerTimer;
 @property (nonatomic, assign) BOOL didFirstInstall;
+@property (nonatomic, assign) NSTimeInterval hostInactiveSince;
 @property (nonatomic, copy) NSString *homeAfterCloseUUID;
 + (instancetype)shared;
 - (void)processLaunchRequest;
@@ -2298,9 +2380,35 @@ static void LCDockRequestCallback(CFNotificationCenterRef center, void *observer
 
 - (void)updateOwnerVisibility {
     if (![self dockSceneActive]) {
+        // Shared apps run in a virtual window whose guest scene
+        // stays ForegroundInactive and never claims the dock, so
+        // the host bead vanished inside them. Host fallback: after
+        // 2s inactive with no fresh owner claim, host shows again.
+        // A normal guest claims within that window, so no duplicate.
+        if ([self isHostProcess] && self.window &&
+            self.window.windowScene.activationState ==
+                UISceneActivationStateForegroundInactive &&
+            !LCDOtherProcessOwnsDock()) {
+            double now = [NSDate timeIntervalSinceReferenceDate];
+            if (!self.hostInactiveSince) self.hostInactiveSince = now;
+            if (now - self.hostInactiveSince >= 2.0) {
+                LCDClaimDockOwnership();
+                if (self.window.hidden) {
+                    [self syncFromSharedState];
+                    if (self.buttons.count) [self layoutDock];
+                    self.window.hidden = NO;
+                    LCDLog(@"shared-app host fallback shown");
+                }
+                self.guestDockHidden = NO;
+                return;
+            }
+        } else {
+            self.hostInactiveSince = 0;
+        }
         [self hideDockForHandover:@"scene not active"];
         return;
     }
+    self.hostInactiveSince = 0;
     // Active, but another live process claimed first during a
     // transition where both report active: stay hidden until it
     // relinquishes (deactivation) or its claim stales.
@@ -2449,7 +2557,8 @@ static void LCDockRequestCallback(CFNotificationCenterRef center, void *observer
     BOOL first = !self.didFirstInstall;
     self.didFirstInstall = YES;
     if ([self isHostProcess]) {
-        [NSUserDefaults.standardUserDefaults setBool:YES
+        LCDSyncSharedTweaks();
+        [NSUserDefaults.standardUserDefaults setBool:NO
                                               forKey:@"LCLaunchInMultitaskMode"];
         // Pending guest request must be honoured whenever the host
         // UI comes back, not only on first install: a suspended host
