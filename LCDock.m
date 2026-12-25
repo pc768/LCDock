@@ -2449,7 +2449,7 @@ static void LCDockRequestCallback(CFNotificationCenterRef center, void *observer
     BOOL first = !self.didFirstInstall;
     self.didFirstInstall = YES;
     if ([self isHostProcess]) {
-        [NSUserDefaults.standardUserDefaults setBool:YES
+        [NSUserDefaults.standardUserDefaults setBool:NO
                                               forKey:@"LCLaunchInMultitaskMode"];
         // Pending guest request must be honoured whenever the host
         // UI comes back, not only on first install: a suspended host
