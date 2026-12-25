@@ -1723,6 +1723,7 @@ static void LCDockRequestCallback(CFNotificationCenterRef center, void *observer
 }
 
 - (void)goHome {
+    [self collapseDock]; // return home: bead only (owner 2026-12-25)
     if (![self isHostProcess]) {
         // Multitask guest: host minimizes windows, app stays alive.
         NSString *nonce = [self sendRequestForApp:nil action:@"home"];
