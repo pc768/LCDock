@@ -6372,7 +6372,9 @@ static void LCDesktopShortcutInstallOpenURLHook(void) {
 static void LCSyncSelfToSharedTweaks(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        // Synchronous on purpose: owner wants no waiting before
+        // opening a shared app; copying ~400KB takes milliseconds.
+        {
             @try {
                 Class sharedUtils = NSClassFromString(@"LCSharedUtils");
                 if (!sharedUtils || ![sharedUtils respondsToSelector:NSSelectorFromString(@"appGroupPath")]) return;
@@ -6405,7 +6407,7 @@ static void LCSyncSelfToSharedTweaks(void) {
                     }
                 }
             } @catch (__unused NSException *e) {}
-        });
+        }
     });
 }
 
