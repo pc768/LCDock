@@ -38,6 +38,7 @@ static CGFloat gScreenScale = 1.0;
 static BOOL gScaleHooksInstalled = NO;
 static BOOL gIsApplyingWindowScale = NO;
 static BOOL gIsMultitaskHostMode = NO;
+static BOOL gIsHostHomeMode = NO; // bead on LC home page, no guest open (owner 2026-12-25)
 static BOOL gMultitaskHooksInstalled = NO;
 
 // 多任务界面形态：优先读取共享配置 switcherForm（可在插件设置面板内随时切换），
@@ -1433,6 +1434,36 @@ static void LCApplyScreenScaleNow(void) {
 }
 
 - (BOOL)isPiPActive {
+    if (gIsHostHomeMode && ![self isContainerGuestRunning]) {
+        // From LC home: launch via LCSharedUtils URL route, never
+        // terminate this process (it IS LiveContainer).
+        NSString *uuid = app.dataUUID ?: @"";
+        [self syncLaunchSelectionToHost:app.folderName dataUUID:uuid
+                              requestID:[NSUUID UUID].UUIDString isJIT:app.isJITEnabled];
+        Class utils = NSClassFromString(@"LCSharedUtils");
+        SEL launch = NSSelectorFromString(@"launchToGuestAppWithURL:");
+        NSString *scheme = @"livecontainer";
+        if ([NSUserDefaults respondsToSelector:NSSelectorFromString(@"lcAppUrlScheme")]) {
+            NSString *v = [NSUserDefaults performSelector:NSSelectorFromString(@"lcAppUrlScheme")];
+            if ([v isKindOfClass:[NSString class]] && v.length) scheme = v;
+        }
+        NSURLComponents *url = [NSURLComponents new];
+        url.scheme = scheme;
+        url.host = @"livecontainer-launch";
+        NSMutableArray *items = [NSMutableArray arrayWithObject:
+            [NSURLQueryItem queryItemWithName:@"bundle-name" value:app.folderName ?: @""]];
+        if (uuid.length)
+            [items addObject:[NSURLQueryItem queryItemWithName:@"container-folder-name" value:uuid]];
+        url.queryItems = items;
+        LCSwitcher *mgr = [self sharedManager];
+        if (mgr.overlayController.isDrawerOpen)
+            [mgr.overlayController setDrawerOpen:NO animated:NO];
+        if (utils && [utils respondsToSelector:launch] && url.URL)
+            ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(utils, launch, url.URL);
+        if (completion) completion(YES);
+        return;
+    }
+
     if (gIsMultitaskHostMode) {
         id gnoix = LCGnoixBridge();
         if (gnoix) {
@@ -4566,7 +4597,7 @@ static const CGFloat LCTaskCardHeaderHeight = 38.0;
 }
 
 - (void)handleAppSelected:(LCSwitcherAppInfo *)app {
-    if (!gIsMultitaskHostMode) {
+    if (!gIsMultitaskHostMode && !gIsHostHomeMode) {
         NSString *runningFolder = [LCSwitcher currentGuestFolderName];
         if (runningFolder.length && [app.folderName isEqualToString:runningFolder]) {
             UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -4648,8 +4679,18 @@ static const CGFloat LCTaskCardHeaderHeight = 38.0;
     // 门禁 1：绝不在多任务子进程扩展 (.appex) 中运行
     if (LCIsMultitaskExtensionProcess()) return;
 
-    // 门禁 2：必须在沙盒客态运行环境下，或宿主多任务模式接管下
-    if (![self isContainerGuestRunning] && !gIsMultitaskHostMode) return;
+    // 门禁 2：沙盒客态 / 宿主多任务 / 宿主主页（主页也要出微珠）
+    if (![self isContainerGuestRunning] && !gIsMultitaskHostMode) {
+        NSString *bp = [NSBundle mainBundle].bundlePath ?: @"";
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+        BOOL isHost = NSClassFromString(@"LCSharedUtils") != nil &&
+            ![bp containsString:@"/Documents/Applications/"] &&
+            ![bp containsString:@"/LiveContainer/Applications/"] &&
+            ([bid hasPrefix:@"com.kdt.livecontainer"] ||
+             [bp.lastPathComponent.lowercaseString containsString:@"livecontainer"]);
+        if (!isHost) return;
+        gIsHostHomeMode = YES;
+    }
 
     // 门禁 3：遵循用户单任务快捷切换开关设置 (默认开启)
     id enabledVal = [[NSUserDefaults standardUserDefaults] objectForKey:@"GnoixContainer_SingleTaskQuickSwitcher"];
@@ -5290,6 +5331,13 @@ static const CGFloat LCTaskCardHeaderHeight = 38.0;
 
 + (void)presentTransitionAndReturnHomeWithCompletion:(nullable void (^)(BOOL finished))completion {
     [self setupIfNeeded];
+    if (gIsHostHomeMode && ![self isContainerGuestRunning]) {
+        LCSwitcher *mgr = [self sharedManager];
+        if (mgr.overlayController.isDrawerOpen)
+            [mgr.overlayController setDrawerOpen:NO animated:YES];
+        if (completion) completion(YES);
+        return;
+    }
 
     UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     [feedback impactOccurred];
