@@ -452,6 +452,7 @@ static void LCDLog(NSString *fmt, ...) {
 @property (nonatomic, copy) NSString *lastOpenedUUID;
 @property (nonatomic, strong) NSTimer *ownerTimer;
 @property (nonatomic, assign) BOOL didFirstInstall;
+@property (nonatomic, assign) NSTimeInterval hostInactiveSince;
 @property (nonatomic, copy) NSString *homeAfterCloseUUID;
 + (instancetype)shared;
 - (void)processLaunchRequest;
@@ -2298,9 +2299,35 @@ static void LCDockRequestCallback(CFNotificationCenterRef center, void *observer
 
 - (void)updateOwnerVisibility {
     if (![self dockSceneActive]) {
+        // Shared apps run in a virtual window whose guest scene
+        // stays ForegroundInactive and never claims the dock, so
+        // the host bead vanished inside them. Host fallback: after
+        // 2s inactive with no fresh owner claim, host shows again.
+        // A normal guest claims within that window, so no duplicate.
+        if ([self isHostProcess] && self.window &&
+            self.window.windowScene.activationState ==
+                UISceneActivationStateForegroundInactive &&
+            !LCDOtherProcessOwnsDock()) {
+            double now = [NSDate timeIntervalSinceReferenceDate];
+            if (!self.hostInactiveSince) self.hostInactiveSince = now;
+            if (now - self.hostInactiveSince >= 2.0) {
+                LCDClaimDockOwnership();
+                if (self.window.hidden) {
+                    [self syncFromSharedState];
+                    if (self.buttons.count) [self layoutDock];
+                    self.window.hidden = NO;
+                    LCDLog(@"shared-app host fallback shown");
+                }
+                self.guestDockHidden = NO;
+                return;
+            }
+        } else {
+            self.hostInactiveSince = 0;
+        }
         [self hideDockForHandover:@"scene not active"];
         return;
     }
+    self.hostInactiveSince = 0;
     // Active, but another live process claimed first during a
     // transition where both report active: stay hidden until it
     // relinquishes (deactivation) or its claim stales.
