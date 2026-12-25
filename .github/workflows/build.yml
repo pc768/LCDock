@@ -1,0 +1,23 @@
+name: build
+on:
+  push:
+    branches: [fix-multitask]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build LCDock
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -O2 -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework ImageIO -install_name @rpath/LCDock.dylib LCDock.m -o LCDock.dylib
+          codesign -f -s - LCDock.dylib
+          codesign --verify LCDock.dylib
+          shasum -a 256 LCDock.dylib
+          ls -l LCDock.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LCDock-fix-multitask
+          path: LCDock.dylib
