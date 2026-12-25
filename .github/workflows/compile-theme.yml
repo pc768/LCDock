@@ -1,0 +1,21 @@
+name: compile-theme
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pc768/LCAnimeTheme
+          ref: main
+      - name: Build LCAnimeTheme
+        run: |
+          bash scripts/build.sh
+          ls -l build/LCAnimeTheme.dylib
+          shasum -a 256 build/LCAnimeTheme.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LCAnimeTheme-particle-fix
+          path: build/LCAnimeTheme.dylib
