@@ -1,0 +1,21 @@
+name: compile-sourcegrid
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: [self-hosted, macOS]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pc768/LCSourceGrid
+          ref: fix-shared-apps
+      - name: Compile
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=15.0 -fobjc-arc -O2 -dynamiclib -install_name @rpath/LCSourceGrid.dylib -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework UniformTypeIdentifiers -lz LCSourceGrid.m -o LCSourceGrid.dylib
+          codesign -f -s - LCSourceGrid.dylib
+          shasum -a 256 LCSourceGrid.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LCSourceGrid-shared-fix
+          path: LCSourceGrid.dylib
